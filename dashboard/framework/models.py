@@ -82,8 +82,17 @@ class WorkCycle(models.Model):
                 )
 
         # make sure there's a QI object for this WorkCycle for each Project
-        for project in Project.objects.all():
-            QI.objects.get_or_create(workcycle=self, project=project)
+        existing_project_ids = set(
+            QI.objects.filter(workcycle=self).values_list("project_id", flat=True)
+        )
+        QI.objects.bulk_create(
+            [
+                QI(workcycle=self, project_id=project_id)
+                for project_id in Project.objects.exclude(
+                    id__in=existing_project_ids
+                ).values_list("id", flat=True)
+            ]
+        )
 
     @classmethod
     def name_of_current(cls):
@@ -131,8 +140,15 @@ class Objective(models.Model):
         super().save(*args, **kwargs)
 
         # go over the Projects (but not any already with a relation to this objective, because that's unnecessary)
-        for project in Project.objects.exclude(objectives=self):
-            ProjectObjective(project=project, objective=self).save()
+        ProjectObjective.objects.bulk_create(
+            [
+                ProjectObjective(project_id=project_id, objective=self)
+                for project_id in Project.objects.exclude(objectives=self).values_list(
+                    "id", flat=True
+                )
+            ],
+            ignore_conflicts=True,
+        )
 
         levels = self.condition_set.all()
 

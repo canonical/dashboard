@@ -9,6 +9,7 @@ from projects.models import (
     ProjectObjective,
     ProjectObjectiveCondition,
     Commitment,
+    QI,
 )
 
 
@@ -182,3 +183,44 @@ def test_new_condition_with_new_level_backfills_commitment(
         work_cycle=work_cycle,
         level=new_level,
     ).exists()
+
+
+@pytest.mark.django_db
+def test_workcycle_save_bulk_creates_qi_and_is_idempotent(django_assert_max_num_queries):
+    projects = [Project.objects.create(name=f"p{i}") for i in range(5)]
+
+    with django_assert_max_num_queries(6):
+        wc = WorkCycle.objects.create(name="wc1", timestamp=datetime.date.today())
+
+    assert QI.objects.filter(workcycle=wc).count() == len(projects)
+
+    # Re-saving must not create duplicate QI rows or overwrite existing values
+    qi = QI.objects.get(workcycle=wc, project=projects[0])
+    qi.value = 42
+    qi.save()
+
+    with django_assert_max_num_queries(6):
+        wc.save()
+
+    assert QI.objects.filter(workcycle=wc).count() == len(projects)
+    qi.refresh_from_db()
+    assert qi.value == 42
+
+
+@pytest.mark.django_db
+def test_objective_save_bulk_creates_project_objectives_and_is_idempotent(
+    objective_group, django_assert_max_num_queries
+):
+    projects = [Project.objects.create(name=f"p{i}") for i in range(5)]
+
+    with django_assert_max_num_queries(6):
+        obj = Objective.objects.create(name="obj1", group=objective_group, weight=1)
+
+    pos = ProjectObjective.objects.filter(objective=obj)
+    assert pos.count() == len(projects)
+    assert all(po.level_achieved is None for po in pos)
+
+    with django_assert_max_num_queries(6):
+        obj.save()
+
+    assert ProjectObjective.objects.filter(objective=obj).count() == len(projects)
