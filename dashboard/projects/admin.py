@@ -17,7 +17,7 @@ class ProjectObjectiveConditionInline(admin.TabularInline):
     model = ProjectObjectiveCondition
     can_delete = False
     readonly_fields = ["condition"]
-    exclude = ["condition", "objective", "level"]
+    exclude = ["condition", "level"]
 
     def has_add_permission(self, request, obj):
         return False
@@ -113,7 +113,7 @@ class CommitmentAdmin(admin.ModelAdmin):
 
 @admin.register(ProjectObjectiveCondition)
 class ProjectObjectiveConditionAdmin(admin.ModelAdmin):
-    list_filter = ["project", "objective", "condition", "status"]
+    list_filter = ["project", "condition__objective", "condition", "status"]
 
 
 class FilterFieldOrderByName(admin.filters.RelatedFieldListFilter):

@@ -76,6 +76,12 @@ def test_commitment_has_no_committed_field():
 
 
 @pytest.mark.django_db
+def test_project_objective_condition_has_no_objective_field():
+    field_names = {f.name for f in ProjectObjectiveCondition._meta.get_fields()}
+    assert "objective" not in field_names
+
+
+@pytest.mark.django_db
 def test_commitment_met(project, objective, level1, level2, condition1, condition2, work_cycles):
     wc1 = work_cycles[0]
     c1 = Commitment.objects.create(
@@ -89,7 +95,7 @@ def test_commitment_met(project, objective, level1, level2, condition1, conditio
     assert not c2.met()
 
     poc1 = ProjectObjectiveCondition.objects.get(
-        project=project, objective=objective, condition=condition1
+        project=project, condition=condition1
     )
     poc1.status = "DO"
     poc1.save()
@@ -114,10 +120,10 @@ def test_commitment_matrix(
     matrix = po.commitment_matrix(work_cycles)
 
     poc1 = ProjectObjectiveCondition.objects.get(
-        project=project, objective=objective, condition=condition1
+        project=project, condition=condition1
     )
     poc2 = ProjectObjectiveCondition.objects.get(
-        project=project, objective=objective, condition=condition2
+        project=project, condition=condition2
     )
 
     assert [level for level, _, _ in matrix] == [level1, level2]
@@ -190,6 +196,7 @@ def test_migration_0022_deletes_uncommitted_and_orphan_commitments():
     from django.db.migrations.executor import MigrationExecutor
 
     executor = MigrationExecutor(connection)
+    original_targets = executor.loader.graph.leaf_nodes()
     before = [("projects", "0021_project_updated_at_project_updated_by")]
     after = [("projects", "0023_remove_commitment_committed")]
 
@@ -245,7 +252,7 @@ def test_migration_0022_deletes_uncommitted_and_orphan_commitments():
         assert list(NewCommitment.objects.values_list("id", flat=True)) == [keep.id]
     finally:
         executor = MigrationExecutor(connection)
-        executor.migrate(after)
+        executor.migrate(original_targets)
 
 
 @pytest.mark.django_db
@@ -261,7 +268,6 @@ def test_admin_recalculate_all_levels(
     # so level_achieved is out of date
     ProjectObjectiveCondition.objects.filter(
         project=project,
-        objective=objective,
         condition=condition1,
     ).update(status="DO")
 
@@ -285,7 +291,6 @@ def test_admin_recalculate_all_levels(
     # the objective meets level 2
     ProjectObjectiveCondition.objects.filter(
         project=project,
-        objective=objective,
         condition=condition2,
     ).update(status="DO")
 
@@ -310,13 +315,11 @@ def test_project_objective_achieved_level(project, objective, level1):
     # Mark one as done, one as candidate
     ProjectObjectiveCondition.objects.filter(
         project=project,
-        objective=objective,
         condition=condition1,
     ).update(status="DO")
 
     ProjectObjectiveCondition.objects.filter(
         project=project,
-        objective=objective,
         condition=condition2,
     ).update(status="CA")
 
@@ -326,7 +329,6 @@ def test_project_objective_achieved_level(project, objective, level1):
     # Mark the second one as not applicable
     ProjectObjectiveCondition.objects.filter(
         project=project,
-        objective=objective,
         condition=condition2,
     ).update(status="NA")
 

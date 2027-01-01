@@ -71,7 +71,6 @@ def project_objective(project, objective):
 def project_objective_condition(project, objective, condition):
     return ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective,
         condition=condition,
     )
 
@@ -388,6 +387,21 @@ def test_commitment_admin_changelist_loads(
     )
 
     response = client.get(reverse("admin:projects_commitment_changelist"))
+    assert response.status_code == 200
+
+
+@pytest.mark.django_db
+def test_projectobjectivecondition_admin_changelist_loads(
+    client, django_user_model, project, objective, level, condition
+):
+    superuser = django_user_model.objects.create_superuser(
+        username="admin2", email="admin2@example.com", password="password"
+    )
+    client.force_login(superuser)
+
+    response = client.get(
+        reverse("admin:projects_projectobjectivecondition_changelist")
+    )
     assert response.status_code == 200
 
 

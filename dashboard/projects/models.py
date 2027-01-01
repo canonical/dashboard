@@ -70,21 +70,41 @@ class Project(models.Model):
         return self.name
 
     def save(self, *args, **kwargs):
+        is_new = self._state.adding
         super().save(*args, **kwargs)
+        if not is_new:
+            return
 
-        # when a new Project is added propagate it to all existing Objectives
-        for objective in Objective.objects.exclude(project=self):
-            ProjectObjective.objects.create(project=self, objective=objective)
+        # Propagate existing Objectives, Conditions, and WorkCycles to the new Project in bulk.
+        objective_ids = list(Objective.objects.values_list("id", flat=True))
+        if objective_ids:
+            ProjectObjective.objects.bulk_create(
+                [
+                    ProjectObjective(project=self, objective_id=objective_id)
+                    for objective_id in objective_ids
+                ],
+                ignore_conflicts=True,
+            )
 
-            # and propagate the Conditions to the ProjectObjective
-            for condition in Condition.objects.filter(objective=objective):
-                ProjectObjectiveCondition.objects.get_or_create(
-                    project=self, objective=objective, condition=condition
-                )
+        condition_ids = list(Condition.objects.values_list("id", flat=True))
+        if condition_ids:
+            ProjectObjectiveCondition.objects.bulk_create(
+                [
+                    ProjectObjectiveCondition(project=self, condition_id=condition_id)
+                    for condition_id in condition_ids
+                ],
+                ignore_conflicts=True,
+            )
 
-        # make sure there's a QI object for this Project for each WorkCycle
-        for work_cycle in WorkCycle.objects.all():
-            QI.objects.get_or_create(workcycle=work_cycle, project=self)
+        work_cycle_ids = list(WorkCycle.objects.values_list("id", flat=True))
+        if work_cycle_ids:
+            QI.objects.bulk_create(
+                [
+                    QI(workcycle_id=work_cycle_id, project=self)
+                    for work_cycle_id in work_cycle_ids
+                ],
+                ignore_conflicts=True,
+            )
 
     def get_absolute_url(self):
         return reverse("projects:project", kwargs={"id": self.id})
@@ -179,11 +199,10 @@ class ProjectObjective(models.Model):
 
     def projectobjectiveconditions(self):
         # ordered by level so templates can regroup on level reliably
-        # (regroup only groups consecutive rows)
         # filter on the id attributes so building the matrix doesn't fetch
         # the project and objective again
         return ProjectObjectiveCondition.objects.filter(
-            project_id=self.project_id, objective_id=self.objective_id
+            project_id=self.project_id, condition__objective_id=self.objective_id
         ).order_by("condition__level__value", "condition__name")
 
     def commitments(self):
@@ -235,7 +254,6 @@ class ProjectObjective(models.Model):
 
 class ProjectObjectiveCondition(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE)
-    objective = models.ForeignKey(Objective, on_delete=models.CASCADE)
     condition = models.ForeignKey(Condition, on_delete=models.CASCADE)
 
     STATUS_CHOICES = {
@@ -257,29 +275,33 @@ class ProjectObjectiveCondition(models.Model):
 
     def projectobjective(self):
         return ProjectObjective.objects.get(
-            project=self.project, objective=self.objective
+            project=self.project, objective=self.condition.objective
         )
 
     def commitments(self):
         return Commitment.objects.filter(
-            project=self.project, objective=self.objective, level=self.level()
+            project=self.project,
+            objective=self.condition.objective,
+            level=self.level(),
         )
 
     def level(self):
         return self.condition.level
 
     def __str__(self):
-        return " > ".join((self.project.name, self.objective.name, self.condition.name))
+        return " > ".join(
+            (self.project.name, self.condition.objective.name, self.condition.name)
+        )
 
     def name(self):
         return self.condition.name
 
     class Meta:
-        ordering = ["project", "objective", "condition"]
+        ordering = ["project", "condition"]
         constraints = [
             models.UniqueConstraint(
-                fields=["project", "objective", "condition"],
-                name="unique_project_objective_condition",
+                fields=["project", "condition"],
+                name="unique_project_condition",
             )
         ]
 
@@ -343,3 +365,52 @@ class QI(models.Model):
     class Meta:
         verbose_name = "Quality indicator"
         ordering = ["project__name", "workcycle"]
+
+
+def recalculate_projectobjectives(objective_ids):
+    """Recalculate level_achieved in bulk for all ProjectObjectives of objective_ids."""
+    objective_ids = set(objective_ids)
+    if not objective_ids:
+        return
+
+    levels_by_objective = {}
+    for objective_id, level_id in (
+        Condition.objects.filter(objective_id__in=objective_ids)
+        .values_list("objective_id", "level_id")
+        .distinct()
+        .order_by("level__value")
+    ):
+        levels_by_objective.setdefault(objective_id, []).append(level_id)
+
+    undone = set(
+        ProjectObjectiveCondition.objects.filter(
+            condition__objective_id__in=objective_ids,
+            status__in=["", "CA"],
+        )
+        .values_list("project_id", "condition__objective_id", "condition__level_id")
+        .distinct()
+    )
+
+    to_update = []
+    for po in ProjectObjective.objects.filter(objective_id__in=objective_ids):
+        achieved_id = None
+        for level_id in levels_by_objective.get(po.objective_id, ()):
+            if (po.project_id, po.objective_id, level_id) in undone:
+                break
+            achieved_id = level_id
+        if po.level_achieved_id != achieved_id:
+            po.level_achieved_id = achieved_id
+            to_update.append(po)
+
+    if to_update:
+        ProjectObjective.objects.bulk_update(to_update, ["level_achieved"])
+
+
+def prune_orphan_commitments(objective_id, level_id):
+    """Delete Commitment rows at (objective_id, level_id) if no Condition remains there."""
+    if not Condition.objects.filter(
+        objective_id=objective_id, level_id=level_id
+    ).exists():
+        Commitment.objects.filter(
+            objective_id=objective_id, level_id=level_id
+        ).delete()

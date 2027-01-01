@@ -118,42 +118,34 @@ def browser_test_data(transactional_db):
 
     poc_speaks_pleasantly = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_agreeableness,
         condition=condition_speaks_pleasantly,
     )
     poc_accepts_praise = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_agreeableness,
         condition=condition_accepts_praise,
     )
     poc_has_blue = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_colourfulness,
         condition=condition_has_blue,
     )
     poc_has_green = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_colourfulness,
         condition=condition_has_green,
     )
     poc_has_red = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_colourfulness,
         condition=condition_has_red,
     )
     poc_is_striated = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_colourfulness,
         condition=condition_is_striated,
     )
     poc_is_dappled = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_colourfulness,
         condition=condition_is_dappled,
     )
     poc_handles_safely = ProjectObjectiveCondition.objects.get(
         project=project,
-        objective=objective_handling,
         condition=condition_handles_safely,
     )
 
