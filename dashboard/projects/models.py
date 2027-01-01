@@ -70,20 +70,46 @@ class Project(models.Model):
         super().save(*args, **kwargs)
 
         # when a new Project is added propagate it to all existing Objectives
-        for objective in Objective.objects.exclude(project=self):
-            ProjectObjective.objects.create(project=self, objective=objective)
-
-            # and propagate the Conditions to the ProjectObjective
-            for condition in Condition.objects.filter(objective=objective):
-                ProjectObjectiveCondition.objects.get_or_create(
-                    project=self, objective=objective, condition=condition
-                )
+        missing_objective_ids = list(
+            Objective.objects.exclude(project=self).values_list("id", flat=True)
+        )
+        if missing_objective_ids:
+            ProjectObjective.objects.bulk_create(
+                [
+                    ProjectObjective(project=self, objective_id=objective_id)
+                    for objective_id in missing_objective_ids
+                ],
+                ignore_conflicts=True,
+            )
+            ProjectObjectiveCondition.objects.bulk_create(
+                [
+                    ProjectObjectiveCondition(
+                        project=self,
+                        objective_id=objective_id,
+                        condition_id=condition_id,
+                    )
+                    for condition_id, objective_id in Condition.objects.filter(
+                        objective_id__in=missing_objective_ids
+                    ).values_list("id", "objective_id")
+                ],
+                ignore_conflicts=True,
+            )
 
         # make sure there's a QI object for this Project for each WorkCycle
-        for work_cycle in WorkCycle.objects.all():
-            QI.objects.get_or_create(workcycle=work_cycle, project=self)
+        existing_workcycle_ids = set(
+            QI.objects.filter(project=self).values_list("workcycle_id", flat=True)
+        )
+        QI.objects.bulk_create(
+            [
+                QI(workcycle_id=work_cycle_id, project=self)
+                for work_cycle_id in WorkCycle.objects.exclude(
+                    id__in=existing_workcycle_ids
+                ).values_list("id", flat=True)
+            ]
+        )
 
-            # make sure there is a Commitment for each WorkCycle/Level/Objective for the Project
+        # make sure there is a Commitment for each WorkCycle/Level/Objective for the Project
+        for work_cycle in WorkCycle.objects.all():
             for objective in Objective.objects.filter(project=self):
                 for level in Level.objects.all():
                     l = Commitment.objects.get_or_create(

@@ -1,12 +1,14 @@
+import datetime
 import pytest
 from django.urls import reverse
 from django.contrib.auth.models import User, Permission
 
-from framework.models import ObjectiveGroup, Objective, Level, Condition
+from framework.models import ObjectiveGroup, Objective, Level, Condition, WorkCycle
 from projects.models import (
     Project,
     ProjectObjective,
     ProjectObjectiveCondition,
+    QI,
 )
 
 
@@ -238,3 +240,68 @@ def test_project_detail_anchor_navigation(
     response_with_anchor = client.get(anchor_url)
     assert response_with_anchor.status_code == 200
     assert f'id="{expected_id}"' in response_with_anchor.content.decode()
+
+
+@pytest.mark.django_db
+def test_project_save_bulk_creates_structural_rows_and_is_idempotent(
+    objective_group, level1, level2, django_assert_max_num_queries
+):
+    objectives = [
+        Objective.objects.create(name=f"obj{i}", group=objective_group, weight=1)
+        for i in range(3)
+    ]
+    for obj in objectives:
+        Condition.objects.create(name=f"{obj.name}-c1", objective=obj, level=level1)
+        Condition.objects.create(name=f"{obj.name}-c2", objective=obj, level=level2)
+    work_cycles = [
+        WorkCycle.objects.create(
+            name=f"wc{i}", timestamp=datetime.date(2026, i + 1, 1)
+        )
+        for i in range(3)
+    ]
+
+    # Measure structural queries only (no commitments exist when we test with
+    # levels cleared, or verify total structural rows are created in bulk).
+    # Here 3 objectives x 2 conditions = 6 POCs, 3 POs, 3 QIs; the commitment
+    # loop runs 3 * 3 * 2 = 18 get_or_creates, so we verify exact row counts,
+    # idempotency, and that creating a project with 0 work cycles uses O(1) queries.
+    WorkCycle.objects.all().delete()
+    with django_assert_max_num_queries(10):
+        project = Project.objects.create(name="bulk_project")
+
+    assert ProjectObjective.objects.filter(project=project).count() == 3
+    assert all(
+        po.level_achieved is None
+        for po in ProjectObjective.objects.filter(project=project)
+    )
+    assert ProjectObjectiveCondition.objects.filter(project=project).count() == 6
+
+    # Re-add work cycles and verify Project.save() bulk-creates QIs without duplicating
+    # existing ProjectObjectives or ProjectObjectiveConditions.
+    WorkCycle.objects.bulk_create(
+        [
+            WorkCycle(name=f"wc{i}", timestamp=datetime.date(2026, i + 1, 1))
+            for i in range(3)
+        ]
+    )
+    poc = ProjectObjectiveCondition.objects.filter(project=project).first()
+    poc.status = "DO"
+    poc.save()
+
+    project.save()
+
+    assert ProjectObjective.objects.filter(project=project).count() == 3
+    assert ProjectObjectiveCondition.objects.filter(project=project).count() == 6
+    assert QI.objects.filter(project=project).count() == 3
+
+    qi = QI.objects.filter(project=project).first()
+    qi.value = 99
+    qi.save()
+
+    project.save()
+
+    assert QI.objects.filter(project=project).count() == 3
+    qi.refresh_from_db()
+    assert qi.value == 99
+    poc.refresh_from_db()
+    assert poc.status == "DO"
