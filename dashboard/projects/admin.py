@@ -17,7 +17,7 @@ class ProjectObjectiveConditionInline(admin.TabularInline):
     model = ProjectObjectiveCondition
     can_delete = False
     readonly_fields = ["condition"]
-    exclude = ["condition", "objective", "level"]
+    exclude = ["condition", "level"]
 
     def has_add_permission(self, request, obj):
         return False
@@ -30,7 +30,7 @@ class CommitmentInline(admin.TabularInline):
     model = Commitment
     max_num = 0
     can_delete = False
-    fields = ["committed"]
+    fields = ["work_cycle", "objective", "level"]
     classes = ["collapse"]
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
@@ -108,12 +108,12 @@ class ProjectAdmin(admin.ModelAdmin):
 
 @admin.register(Commitment)
 class CommitmentAdmin(admin.ModelAdmin):
-    list_filter = ["work_cycle", "project", "objective", "level", "committed"]
+    list_filter = ["work_cycle", "project", "objective", "level"]
 
 
 @admin.register(ProjectObjectiveCondition)
 class ProjectObjectiveConditionAdmin(admin.ModelAdmin):
-    list_filter = ["project", "objective", "condition", "status"]
+    list_filter = ["project", "condition__objective", "condition", "status"]
 
 
 class FilterFieldOrderByName(admin.filters.RelatedFieldListFilter):

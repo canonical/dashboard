@@ -55,35 +55,19 @@ class WorkCycle(models.Model):
         return self.name
 
     def save(self, *args, **kwargs):
-
-        from projects.models import (
-            ProjectObjective,
-            Commitment,
-            Project,
-            QI,
-        )  # avoids circular import
-
+        is_new = self._state.adding
         super().save(*args, **kwargs)
+        if not is_new:
+            return
 
-        # get all ProjectObjectives
-        projectobjectives = ProjectObjective.objects.all()
+        from projects.models import Project, QI  # avoids circular import
 
-        for level in Level.objects.all():
-            # get all projectobjectives with an ObjectiveCondition.level that matches
-            for project_objective in projectobjectives.filter(
-                objective__condition__level=level
-            ):
-                # make sure there is a corresponding Commitment
-                l = Commitment.objects.get_or_create(
-                    work_cycle=self,
-                    project=project_objective.project,
-                    objective=project_objective.objective,
-                    level=level,
-                )
-
-        # make sure there's a QI object for this WorkCycle for each Project
-        for project in Project.objects.all():
-            QI.objects.get_or_create(workcycle=self, project=project)
+        project_ids = list(Project.objects.values_list("id", flat=True))
+        if project_ids:
+            QI.objects.bulk_create(
+                [QI(workcycle=self, project_id=project_id) for project_id in project_ids],
+                ignore_conflicts=True,
+            )
 
     @classmethod
     def name_of_current(cls):
@@ -120,31 +104,22 @@ class Objective(models.Model):
         return self.name
 
     def save(self, *args, **kwargs):
-        # when a new Objective is added propagate it to all existing Projects
-
-        from projects.models import (
-            ProjectObjective,
-            Project,
-            Commitment,
-        )  # avoids circular import
-
+        is_new = self._state.adding
         super().save(*args, **kwargs)
+        if not is_new:
+            return
 
-        # go over the Projects (but not any already with a relation to this objective, because that's unnecessary)
-        for project in Project.objects.exclude(objectives=self):
-            ProjectObjective(project=project, objective=self).save()
+        from projects.models import Project, ProjectObjective  # avoids circular import
 
-        levels = self.condition_set.all()
-
-        for level in Level.objects.all():
-            for project in Project.objects.all():
-                for work_cycle in WorkCycle.objects.all():
-                    l = Commitment.objects.get_or_create(
-                        work_cycle=work_cycle,
-                        project=project,
-                        objective=self,
-                        level=level,
-                    )
+        project_ids = list(Project.objects.values_list("id", flat=True))
+        if project_ids:
+            ProjectObjective.objects.bulk_create(
+                [
+                    ProjectObjective(project_id=project_id, objective=self)
+                    for project_id in project_ids
+                ],
+                ignore_conflicts=True,
+            )
 
     class Meta:
         ordering = ["group", "name"]
@@ -162,31 +137,43 @@ class Condition(models.Model):
         return strip_tags(self.name)
 
     def save(self, *args, **kwargs):
-        # when a new Condition is added propagate it to all existing ProjectObjectives
-
         from projects.models import (
             ProjectObjective,
             ProjectObjectiveCondition,
-            Commitment
+            prune_orphan_commitments,
+            recalculate_projectobjectives,
         )  # avoids circular import
+
+        is_new = self._state.adding
+        old = (
+            None
+            if is_new
+            else Condition.objects.filter(pk=self.pk)
+            .values_list("objective_id", "level_id")
+            .first()
+        )
 
         super().save(*args, **kwargs)
 
-        projectobjectives = ProjectObjective.objects.filter(objective=self.objective)
-
-        for projectobjective in projectobjectives:
-            ProjectObjectiveCondition.objects.get_or_create(
-                project=projectobjective.project,
-                objective=projectobjective.objective,
-                condition=self,
+        if is_new:
+            project_ids = list(
+                ProjectObjective.objects.filter(objective_id=self.objective_id).values_list(
+                    "project_id", flat=True
+                )
             )
-            for work_cycle in WorkCycle.objects.all():
-                Commitment.objects.get_or_create(
-                    work_cycle=work_cycle,
-                    project=projectobjective.project,
-                    objective=projectobjective.objective,
-                    level=self.level,
-            )
+            if project_ids:
+                ProjectObjectiveCondition.objects.bulk_create(
+                    [
+                        ProjectObjectiveCondition(project_id=project_id, condition=self)
+                        for project_id in project_ids
+                    ],
+                    ignore_conflicts=True,
+                )
+            recalculate_projectobjectives([self.objective_id])
+        elif old is not None and old != (self.objective_id, self.level_id):
+            old_objective_id, old_level_id = old
+            recalculate_projectobjectives({old_objective_id, self.objective_id})
+            prune_orphan_commitments(old_objective_id, old_level_id)
 
     class Meta:
         ordering = ["objective__name", "level__value"]
