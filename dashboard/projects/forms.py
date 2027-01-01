@@ -36,9 +36,3 @@ class ProjectObjectiveConditionForm(forms.ModelForm):
     class Meta:
         model = models.ProjectObjectiveCondition
         fields = ["status"]
-
-
-class CommitmentForm(forms.ModelForm):
-    class Meta:
-        model = models.Commitment
-        fields = ["committed"]
