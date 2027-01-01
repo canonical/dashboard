@@ -1,6 +1,6 @@
+from collections import namedtuple
 from datetime import date, timedelta
 from itertools import groupby
-import logging
 
 from django.conf import settings
 from django.db import models
@@ -18,7 +18,9 @@ from framework.models import (
     WorkCycle,
 )
 
-logger = logging.getLogger(__name__)
+# One renderable commitment matrix cell: its coordinates and whether a
+# Commitment row exists for that (project, objective, level, work_cycle).
+CommitmentCell = namedtuple("CommitmentCell", ["level", "work_cycle", "committed"])
 
 
 class ProjectGroup(models.Model):
@@ -84,16 +86,6 @@ class Project(models.Model):
         for work_cycle in WorkCycle.objects.all():
             QI.objects.get_or_create(workcycle=work_cycle, project=self)
 
-            # make sure there is a Commitment for each WorkCycle/Level/Objective for the Project
-            for objective in Objective.objects.filter(project=self):
-                for level in Level.objects.all():
-                    l = Commitment.objects.get_or_create(
-                        work_cycle=work_cycle,
-                        project=self,
-                        objective=objective,
-                        level=level,
-                    )
-
     def get_absolute_url(self):
         return reverse("projects:project", kwargs={"id": self.id})
 
@@ -151,7 +143,6 @@ class ProjectObjective(models.Model):
 
     @cached_property
     def achieved_level(self):
-        logger.debug("Calculating level for %s", repr(self))
         levels = (
             Level.objects.filter(condition__objective=self.objective)
             .distinct()
@@ -202,12 +193,16 @@ class ProjectObjective(models.Model):
         """Rows of (level, conditions at that level, cells) for the detail page.
 
         Levels come from this objective's conditions, so levels without
-        conditions get no row. Each row's cells align positionally with
-        work_cycles and are None where no Commitment exists.
+        conditions get no row. Each cell is a CommitmentCell aligned
+        positionally with work_cycles.
         """
         if commitments is None:
             commitments = self.commitments()
-        cell = {(c.objective_id, c.level_id, c.work_cycle_id): c for c in commitments}
+        committed_keys = {
+            (c.objective_id, c.level_id, c.work_cycle_id)
+            for c in commitments
+            if c.project_id == self.project_id and c.objective_id == self.objective_id
+        }
         rows = []
         conditions = self.projectobjectiveconditions().select_related(
             "condition", "condition__level"
@@ -217,7 +212,14 @@ class ProjectObjective(models.Model):
                 (
                     level,
                     list(level_conditions),
-                    [cell.get((self.objective_id, level.id, wc.id)) for wc in work_cycles],
+                    [
+                        CommitmentCell(
+                            level,
+                            wc,
+                            (self.objective_id, level.id, wc.id) in committed_keys,
+                        )
+                        for wc in work_cycles
+                    ],
                 )
             )
         return rows
@@ -283,13 +285,13 @@ class ProjectObjectiveCondition(models.Model):
 
 
 class Commitment(models.Model):
-    # records a commitment, to a level of an objective of a project, for a particular work cycle
+    # records a commitment, to a level of an objective of a project, for a particular work cycle.
+    # A row exists only where the project is committed; absence means not committed.
 
     work_cycle = models.ForeignKey(WorkCycle, on_delete=models.CASCADE)
     project = models.ForeignKey("Project", on_delete=models.CASCADE)
     objective = models.ForeignKey(Objective, on_delete=models.CASCADE)
     level = models.ForeignKey(Level, on_delete=models.CASCADE)
-    committed = models.BooleanField(default=False)
 
     def __str__(self):
         return " > ".join(

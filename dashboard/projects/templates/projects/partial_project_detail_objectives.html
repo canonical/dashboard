@@ -28,12 +28,8 @@
       <tr id="" class="level">
         <td colspan="2" class="">{{ level }}</td>
 
-        {% for commitment in cells %}
-          {% if commitment %}
-            {% include "projects/partial_project_detail_commitment.html" %}
-          {% else %}
-            <td class="field-committed"></td>
-          {% endif %}
+        {% for cell in cells %}
+          {% include "projects/partial_project_detail_commitment.html" %}
         {% endfor %}
 
       </tr>

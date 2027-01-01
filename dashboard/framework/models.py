@@ -56,30 +56,9 @@ class WorkCycle(models.Model):
 
     def save(self, *args, **kwargs):
 
-        from projects.models import (
-            ProjectObjective,
-            Commitment,
-            Project,
-            QI,
-        )  # avoids circular import
+        from projects.models import Project, QI  # avoids circular import
 
         super().save(*args, **kwargs)
-
-        # get all ProjectObjectives
-        projectobjectives = ProjectObjective.objects.all()
-
-        for level in Level.objects.all():
-            # get all projectobjectives with an ObjectiveCondition.level that matches
-            for project_objective in projectobjectives.filter(
-                objective__condition__level=level
-            ):
-                # make sure there is a corresponding Commitment
-                l = Commitment.objects.get_or_create(
-                    work_cycle=self,
-                    project=project_objective.project,
-                    objective=project_objective.objective,
-                    level=level,
-                )
 
         # make sure there's a QI object for this WorkCycle for each Project
         for project in Project.objects.all():
@@ -125,7 +104,6 @@ class Objective(models.Model):
         from projects.models import (
             ProjectObjective,
             Project,
-            Commitment,
         )  # avoids circular import
 
         super().save(*args, **kwargs)
@@ -133,18 +111,6 @@ class Objective(models.Model):
         # go over the Projects (but not any already with a relation to this objective, because that's unnecessary)
         for project in Project.objects.exclude(objectives=self):
             ProjectObjective(project=project, objective=self).save()
-
-        levels = self.condition_set.all()
-
-        for level in Level.objects.all():
-            for project in Project.objects.all():
-                for work_cycle in WorkCycle.objects.all():
-                    l = Commitment.objects.get_or_create(
-                        work_cycle=work_cycle,
-                        project=project,
-                        objective=self,
-                        level=level,
-                    )
 
     class Meta:
         ordering = ["group", "name"]
@@ -167,7 +133,6 @@ class Condition(models.Model):
         from projects.models import (
             ProjectObjective,
             ProjectObjectiveCondition,
-            Commitment
         )  # avoids circular import
 
         super().save(*args, **kwargs)
@@ -179,13 +144,6 @@ class Condition(models.Model):
                 project=projectobjective.project,
                 objective=projectobjective.objective,
                 condition=self,
-            )
-            for work_cycle in WorkCycle.objects.all():
-                Commitment.objects.get_or_create(
-                    work_cycle=work_cycle,
-                    project=projectobjective.project,
-                    objective=projectobjective.objective,
-                    level=self.level,
             )
 
     class Meta:

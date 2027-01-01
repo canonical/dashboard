@@ -30,7 +30,7 @@ class CommitmentInline(admin.TabularInline):
     model = Commitment
     max_num = 0
     can_delete = False
-    fields = ["committed"]
+    fields = ["work_cycle", "objective", "level"]
     classes = ["collapse"]
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
@@ -108,7 +108,7 @@ class ProjectAdmin(admin.ModelAdmin):
 
 @admin.register(Commitment)
 class CommitmentAdmin(admin.ModelAdmin):
-    list_filter = ["work_cycle", "project", "objective", "level", "committed"]
+    list_filter = ["work_cycle", "project", "objective", "level"]
 
 
 @admin.register(ProjectObjectiveCondition)

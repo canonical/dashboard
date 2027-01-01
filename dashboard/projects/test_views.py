@@ -77,8 +77,8 @@ def project_objective_condition(project, objective, condition):
 
 
 @pytest.fixture
-def commitment(project, objective, level, work_cycle):
-    return Commitment.objects.get(
+def commitment(project, objective, level, work_cycle, condition):
+    return Commitment.objects.create(
         project=project,
         objective=objective,
         level=level,
@@ -224,9 +224,12 @@ def test_project_basic_form_save_sets_updated_fields_for_each_review_field(
 
 @pytest.mark.django_db
 def test_action_toggle_commitment_denies_user_without_permission(
-    client, user_without_permissions, commitment
+    client, user_without_permissions, project, objective, work_cycle, level, condition
 ):
-    url = reverse("projects:action_toggle_commitment", args=[commitment.id])
+    url = reverse(
+        "projects:action_toggle_commitment",
+        args=[project.id, objective.id, work_cycle.id, level.id],
+    )
     response = client.put(url)
 
     assert response.status_code == 302
@@ -272,27 +275,120 @@ def test_action_select_reason_denies_user_without_permission(
 
 @pytest.mark.django_db
 def test_action_toggle_commitment_rejects_non_put_method(
-    client, user_can_change_commitment, commitment
+    client, user_can_change_commitment, project, objective, work_cycle, level, condition
 ):
-    url = reverse("projects:action_toggle_commitment", args=[commitment.id])
+    url = reverse(
+        "projects:action_toggle_commitment",
+        args=[project.id, objective.id, work_cycle.id, level.id],
+    )
     response = client.get(url)
 
     assert response.status_code == 405
 
 
 @pytest.mark.django_db
-def test_action_toggle_commitment_allows_authorized_put_and_updates_commitment(
-    client, user_can_change_commitment, commitment
+def test_action_toggle_commitment_creates_and_deletes_commitment(
+    client, user_can_change_commitment, project, objective, work_cycle, level, condition
 ):
-    assert commitment.committed is False
+    qs = Commitment.objects.filter(
+        project=project, objective=objective, work_cycle=work_cycle, level=level
+    )
+    assert not qs.exists()
 
-    url = reverse("projects:action_toggle_commitment", args=[commitment.id])
+    url = reverse(
+        "projects:action_toggle_commitment",
+        args=[project.id, objective.id, work_cycle.id, level.id],
+    )
+
+    # First PUT creates the commitment row.
+    response = client.put(url)
+    assert response.status_code == 200
+    assert qs.exists()
+    assert response["HX-Trigger-After-Swap"] == "updateCommitment"
+
+    # Second PUT deletes the commitment row.
+    response = client.put(url)
+    assert response.status_code == 200
+    assert not qs.exists()
+    assert response["HX-Trigger-After-Swap"] == "updateCommitment"
+
+
+@pytest.mark.django_db
+def test_action_toggle_commitment_returns_404_when_level_has_no_conditions(
+    client, user_can_change_commitment, project, objective, work_cycle, level
+):
+    url = reverse(
+        "projects:action_toggle_commitment",
+        args=[project.id, objective.id, work_cycle.id, level.id],
+    )
     response = client.put(url)
 
-    commitment.refresh_from_db()
+    assert response.status_code == 404
+    assert not Commitment.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("bad_index", [0, 1, 2, 3])
+def test_action_toggle_commitment_returns_404_for_unknown_coordinate_id(
+    client, user_can_change_commitment, project, objective, work_cycle, level, condition, bad_index
+):
+    args = [project.id, objective.id, work_cycle.id, level.id]
+    args[bad_index] = 999999
+    url = reverse("projects:action_toggle_commitment", args=args)
+    response = client.put(url)
+
+    assert response.status_code == 404
+    assert not Commitment.objects.exists()
+
+
+@pytest.mark.django_db
+def test_status_projects_commitment_renders_only_current_cycle_for_project(
+    client, user_without_permissions, project, objective, level, condition, work_cycle
+):
+    other_project = Project.objects.create(name="other_project")
+    past_cycle = WorkCycle.objects.create(
+        name="past-wc", timestamp="2025-01-01", is_current=False
+    )
+    url = reverse(
+        "projects:status_projects_commitment", kwargs={"project_id": project.id}
+    )
+
+    # Empty state when project has no current-cycle commitments
+    Commitment.objects.create(
+        project=project, objective=objective, level=level, work_cycle=past_cycle
+    )
+    Commitment.objects.create(
+        project=other_project, objective=objective, level=level, work_cycle=work_cycle
+    )
+    response = client.get(url)
     assert response.status_code == 200
-    assert commitment.committed is True
-    assert response["HX-Trigger-After-Swap"] == "updateCommitment"
+    assert "No commitments for this cycle" in response.content.decode()
+
+    # Renders row once a current-cycle commitment exists for this project
+    c = Commitment.objects.create(
+        project=project, objective=objective, level=level, work_cycle=work_cycle
+    )
+    response = client.get(url)
+    content = response.content.decode()
+    assert response.status_code == 200
+    assert f'data-testid="commitment_met_checkbox_{c.id}"' in content
+    assert objective.name in content
+
+
+@pytest.mark.django_db
+def test_commitment_admin_changelist_loads(
+    client, django_user_model, project, objective, level, condition, work_cycle
+):
+    superuser = django_user_model.objects.create_superuser(
+        username="admin", email="admin@example.com", password="password"
+    )
+    client.force_login(superuser)
+    Commitment.objects.create(
+        project=project, objective=objective, level=level, work_cycle=work_cycle
+    )
+
+    response = client.get(reverse("admin:projects_commitment_changelist"))
+    assert response.status_code == 200
 
 
 @pytest.mark.django_db
@@ -701,15 +797,19 @@ def _make_levels():
     ]
 
 
-def _checkbox_ids(html):
-    return set(re.findall(r'data-testid="toggle_commitment_(\d+)"', html))
-
-
-def _checked(html, commitment):
-    match = re.search(
-        rf'id="commitment-{commitment.id}".*?</td>', html, re.DOTALL
+def _checkbox_coords(html):
+    return set(
+        tuple(int(part) for part in match)
+        for match in re.findall(
+            r'data-testid="toggle_commitment_(\d+)_(\d+)_(\d+)"', html
+        )
     )
-    assert match, f"commitment {commitment.id} not rendered"
+
+
+def _checked(html, objective, level, work_cycle):
+    cell_id = f"commitment-{objective.id}-{level.id}-{work_cycle.id}"
+    match = re.search(rf'id="{cell_id}".*?</td>', html, re.DOTALL)
+    assert match, f"cell {cell_id} not rendered"
     return "checked" in match.group(0)
 
 
@@ -717,9 +817,9 @@ def _checked(html, commitment):
 def test_project_detail_renders_commitments_per_condition_level_after_new_work_cycle(
     client, user_can_change_commitment, objective_group
 ):
-    """Regression: objectives with conditions at only some levels mispair
-    conditions with commitments for work cycles added after the project
-    existed (dense commitments vs sparse commitments)."""
+    """Objectives with conditions at only some levels render checkboxes for
+    every (condition-bearing level, work_cycle) pair, checked iff a sparse
+    Commitment row exists."""
     l1, l2, l3 = _make_levels()
     cycle_a = WorkCycle.objects.create(
         name="cycle-a", timestamp="2026-01-01", is_current=True
@@ -730,55 +830,33 @@ def test_project_detail_renders_commitments_per_condition_level_after_new_work_c
     project = Project.objects.create(name="project")
 
     # conditions exist at L1 and L3 only; there is no condition at L2.
-    # the third condition's name sorts between the other levels' conditions,
-    # which breaks regroup's consecutive-grouping unless the queryset is
-    # ordered by level
-    condition_l1 = Condition.objects.create(
-        name="m-condition", objective=objective, level=l1
-    )
-    condition_l3 = Condition.objects.create(
-        name="a-condition", objective=objective, level=l3
-    )
+    Condition.objects.create(name="m-condition", objective=objective, level=l1)
+    Condition.objects.create(name="a-condition", objective=objective, level=l3)
     Condition.objects.create(name="z-condition", objective=objective, level=l1)
 
-    # a work cycle added later: commitments created only at levels with conditions
     cycle_b = WorkCycle.objects.create(name="cycle-b", timestamp="2026-06-01")
 
-    def commitment(work_cycle, level):
-        return Commitment.objects.get(
-            project=project, objective=objective, work_cycle=work_cycle, level=level
-        )
-
-    a_l1 = commitment(cycle_a, l1)
-    b_l1 = commitment(cycle_b, l1)
-    a_l3 = commitment(cycle_a, l3)
-    b_l3 = commitment(cycle_b, l3)
-    a_l2 = commitment(cycle_a, l2)  # dense commitment at condition-less level
-
-    a_l3.committed = True
-    a_l3.save(update_fields=["committed"])
-    a_l2.committed = True
-    a_l2.save(update_fields=["committed"])
+    Commitment.objects.create(
+        project=project, objective=objective, work_cycle=cycle_a, level=l3
+    )
 
     url = reverse("projects:project", kwargs={"id": project.id})
     response = client.get(url)
     html = response.content.decode()
 
-    rendered = _checkbox_ids(html)
-    for expected in (a_l1, b_l1, a_l3, b_l3):
-        assert str(expected.id) in rendered, (
-            f"commitment {expected} (id={expected.id}) missing from render"
-        )
-    # commitments at levels where the objective has no condition must not render
-    assert str(a_l2.id) not in rendered
-    # one level row per level, even when same-level conditions are separated
-    # by another level in name order
+    rendered = _checkbox_coords(html)
+    assert rendered == {
+        (objective.id, l1.id, cycle_a.id),
+        (objective.id, l1.id, cycle_b.id),
+        (objective.id, l3.id, cycle_a.id),
+        (objective.id, l3.id, cycle_b.id),
+    }
+    assert (objective.id, l2.id, cycle_a.id) not in rendered
     assert html.count('class="level"') == 2
     assert html.count(f">{l1.name}</td>") == 1
-    # the L3 cycle-a cell reflects that commitment's own state
-    assert _checked(html, a_l3)
-    assert not _checked(html, a_l1)
-    assert not _checked(html, b_l3)
+    assert _checked(html, objective, l3, cycle_a)
+    assert not _checked(html, objective, l1, cycle_a)
+    assert not _checked(html, objective, l3, cycle_b)
 
 
 @pytest.mark.django_db
@@ -787,11 +865,12 @@ def test_project_detail_renders_only_levels_with_conditions(
     client, user_can_change_commitment, objective_group, level_value
 ):
     """An objective with a condition at a single level renders exactly one
-    level row bound to that level's commitments, even when dense commitments
-    exist at earlier or later levels."""
+    level row with a checkbox per work cycle."""
     levels = {level.value: level for level in _make_levels()}
     target_level = levels[level_value]
-    WorkCycle.objects.create(name="cycle-a", timestamp="2026-01-01", is_current=True)
+    cycle_a = WorkCycle.objects.create(
+        name="cycle-a", timestamp="2026-01-01", is_current=True
+    )
     objective = Objective.objects.create(
         name="single-level objective", group=objective_group, weight=1
     )
@@ -799,14 +878,16 @@ def test_project_detail_renders_only_levels_with_conditions(
     Condition.objects.create(
         name=f"condition l{level_value}", objective=objective, level=target_level
     )
-    WorkCycle.objects.create(name="cycle-b", timestamp="2026-06-01")
+    cycle_b = WorkCycle.objects.create(name="cycle-b", timestamp="2026-06-01")
 
-    commitments = Commitment.objects.filter(project=project, objective=objective)
-    assert commitments.count() == 4  # 3 dense levels for cycle-a + target_level for cycle-b
+    assert Commitment.objects.count() == 0
 
     url = reverse("projects:project", kwargs={"id": project.id})
     response = client.get(url)
     html = response.content.decode()
 
-    rendered = _checkbox_ids(html)
-    assert rendered == {str(c.id) for c in commitments.filter(level=target_level)}
+    rendered = _checkbox_coords(html)
+    assert rendered == {
+        (objective.id, target_level.id, cycle_a.id),
+        (objective.id, target_level.id, cycle_b.id),
+    }

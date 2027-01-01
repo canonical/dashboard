@@ -15,6 +15,13 @@ from projects.models import Commitment, Project, ProjectObjectiveCondition
 
 
 @dataclass(frozen=True)
+class CommitmentCoord:
+    objective_id: int
+    level_id: int
+    work_cycle_id: int
+
+
+@dataclass(frozen=True)
 class BrowserTestData:
     project: Project
     level_started: Level
@@ -25,9 +32,9 @@ class BrowserTestData:
     poc_has_red: ProjectObjectiveCondition
     poc_is_striated: ProjectObjectiveCondition
     poc_is_dappled: ProjectObjectiveCondition
-    commitment_agree_started_2022: Commitment
-    commitment_agree_started_2025: Commitment
-    commitment_colour_first_results_2026: Commitment
+    commitment_agree_started_2022: CommitmentCoord
+    commitment_agree_started_2025: CommitmentCoord
+    commitment_colour_first_results_2026: CommitmentCoord
 
 
 @pytest.fixture
@@ -171,58 +178,46 @@ def browser_test_data(transactional_db):
     ):
         poc.save(update_fields=["status"])
 
-    commitment_agree_started_2022 = Commitment.objects.get(
-        project=project,
-        objective=objective_agreeableness,
-        level=level_started,
-        work_cycle=workcycle_2022,
-    )
-    commitment_agree_started_2025 = Commitment.objects.get(
+    Commitment.objects.create(
         project=project,
         objective=objective_agreeableness,
         level=level_started,
         work_cycle=workcycle_2025,
     )
-    commitment_agree_started_2026 = Commitment.objects.get(
+    Commitment.objects.create(
         project=project,
         objective=objective_agreeableness,
         level=level_started,
         work_cycle=workcycle_2026,
     )
-    commitment_colour_started_2026 = Commitment.objects.get(
+    Commitment.objects.create(
         project=project,
         objective=objective_colourfulness,
         level=level_started,
         work_cycle=workcycle_2026,
     )
-    commitment_colour_first_results_2026 = Commitment.objects.get(
-        project=project,
-        objective=objective_colourfulness,
-        level=level_first_results,
-        work_cycle=workcycle_2026,
-    )
-    commitment_handling_started_2026 = Commitment.objects.get(
+    Commitment.objects.create(
         project=project,
         objective=objective_handling,
         level=level_started,
         work_cycle=workcycle_2026,
     )
 
-    commitment_agree_started_2022.committed = False
-    commitment_agree_started_2025.committed = True
-    commitment_agree_started_2026.committed = True
-    commitment_colour_started_2026.committed = True
-    commitment_colour_first_results_2026.committed = False
-    commitment_handling_started_2026.committed = True
-    for commitment in (
-        commitment_agree_started_2022,
-        commitment_agree_started_2025,
-        commitment_agree_started_2026,
-        commitment_colour_started_2026,
-        commitment_colour_first_results_2026,
-        commitment_handling_started_2026,
-    ):
-        commitment.save(update_fields=["committed"])
+    commitment_agree_started_2022 = CommitmentCoord(
+        objective_id=objective_agreeableness.id,
+        level_id=level_started.id,
+        work_cycle_id=workcycle_2022.id,
+    )
+    commitment_agree_started_2025 = CommitmentCoord(
+        objective_id=objective_agreeableness.id,
+        level_id=level_started.id,
+        work_cycle_id=workcycle_2025.id,
+    )
+    commitment_colour_first_results_2026 = CommitmentCoord(
+        objective_id=objective_colourfulness.id,
+        level_id=level_first_results.id,
+        work_cycle_id=workcycle_2026.id,
+    )
 
     colourfulness_projectobjective = poc_has_red.projectobjective()
 
@@ -360,20 +355,29 @@ def test_toggling_commitments(
     # Open the objective tab that contains commitment toggles for Agreeableness.
     page.goto(project_url(live_server, project, "agreeableness"))
 
-    commitment = getattr(browser_test_data, commitment_key)
-    assert Commitment.objects.get(pk=commitment.pk).committed == initial_committed
+    coord = getattr(browser_test_data, commitment_key)
+    commitment_qs = Commitment.objects.filter(
+        project=project,
+        objective_id=coord.objective_id,
+        level_id=coord.level_id,
+        work_cycle_id=coord.work_cycle_id,
+    )
+    assert commitment_qs.exists() == initial_committed
 
-    toggle = page.get_by_test_id(f"toggle_commitment_{commitment.id}")
+    toggle = page.get_by_test_id(
+        f"toggle_commitment_{coord.objective_id}_{coord.level_id}_{coord.work_cycle_id}"
+    )
     expect(toggle).to_be_visible()
     with (
-        page.expect_response(f"**/action_toggle_commitment/{commitment.id}"),
+        page.expect_response(
+            f"**/action_toggle_commitment/{project.id}/{coord.objective_id}/{coord.work_cycle_id}/{coord.level_id}"
+        ),
         page.expect_response(f"**/status_projects_commitment/{project.id}"),
     ):
         getattr(toggle, toggle_action)()
     page.wait_for_load_state("networkidle")
 
-    commitment.refresh_from_db()
-    assert commitment.committed == target_committed
+    assert commitment_qs.exists() == target_committed
 
 
 def check_condition_for_status(page, projectobjective_id, condition_id, project_id):
@@ -481,10 +485,14 @@ def apply_commitment_table_operation(page, project_id, browser_test_data, operat
             page.get_by_test_id(f"toggle_{toggle_kind}_{obj.id}").check()
     else:
         with (
-            page.expect_response(f"**/action_toggle_commitment/{obj.id}"),
+            page.expect_response(
+                f"**/action_toggle_commitment/{project_id}/{obj.objective_id}/{obj.work_cycle_id}/{obj.level_id}"
+            ),
             page.expect_response(f"**/status_projects_commitment/{project_id}"),
         ):
-            page.get_by_test_id(f"toggle_{toggle_kind}_{obj.id}").check()
+            page.get_by_test_id(
+                f"toggle_commitment_{obj.objective_id}_{obj.level_id}_{obj.work_cycle_id}"
+            ).check()
     page.wait_for_load_state("networkidle")
 
 
