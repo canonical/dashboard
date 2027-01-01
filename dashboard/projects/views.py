@@ -101,6 +101,13 @@ def project(request, id):
             basics_form.fields[fieldname].disabled = True
 
     commitments = Commitment.objects.filter(project=project)
+    work_cycles = WorkCycle.objects.all()
+
+    projectobjectives = list(project.projectobjective_set.all())
+    for projectobjective in projectobjectives:
+        projectobjective.matrix = projectobjective.commitment_matrix(
+            work_cycles, commitments
+        )
 
 
     ProjectObjectiveInlineFormSet = inlineformset_factory(
@@ -117,7 +124,8 @@ def project(request, id):
         "projects/project.html",
         {
             "project": project,
-            "work_cycles": WorkCycle.objects.all(),
+            "projectobjectives": projectobjectives,
+            "work_cycles": work_cycles,
             "current_work_cycle_name": WorkCycle.name_of_current(),
             "workcycle_count": WorkCycle.objects.count(),
             "objectivegroup_list": ObjectiveGroup.objects.all(),

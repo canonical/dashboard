@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
-{% load project_tags %}
 {% load i18n static %}
+{% load project_tags %}
 
 {% block extrahead %}
   <link rel="stylesheet" href="{% static "project-detail.css" %}">
@@ -14,7 +14,7 @@
 {% block body_attributes %}hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'{% endblock %}
 
 {% block content %}
-{% regroup project.projectobjective_set.all by objective.group as projectobjectivegroups %}
+{% regroup projectobjectives by objective.group as projectobjectivegroups %}
 
 <style>
   /* Default: Overview tab active */

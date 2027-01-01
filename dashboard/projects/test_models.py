@@ -1,12 +1,15 @@
+from datetime import date
+
 import pytest
 from django.urls import reverse
 from django.contrib.auth.models import User, Permission
 
-from framework.models import ObjectiveGroup, Objective, Level, Condition
+from framework.models import ObjectiveGroup, Objective, Level, Condition, WorkCycle
 from projects.models import (
     Project,
     ProjectObjective,
     ProjectObjectiveCondition,
+    Commitment,
 )
 
 
@@ -56,6 +59,76 @@ def condition2(level2, objective):
     return Condition.objects.create(
         name="condition_2", level=level2, objective=objective
     )
+
+
+@pytest.fixture
+def work_cycles():
+    """Two work cycles, created so the save-hook cascades run, then wiped:
+    matrix tests rebuild commitments explicitly for determinism."""
+    wc1 = WorkCycle.objects.create(name="cycle_1", timestamp=date(2026, 3, 31))
+    wc2 = WorkCycle.objects.create(name="cycle_2", timestamp=date(2026, 6, 30))
+    Commitment.objects.all().delete()
+    return [wc1, wc2]
+
+
+@pytest.mark.django_db
+def test_commitment_matrix(
+    project, objective, level1, level2, level3, condition1, condition2, work_cycles
+):
+    """One row per level that has conditions (level3 has none, so no row);
+    rows ordered by level value; conditions grouped per level; cells
+    positionally aligned to the given work cycles, None where absent."""
+    wc1, wc2 = work_cycles
+    commitment_l1_cycle1 = Commitment.objects.create(
+        project=project, objective=objective, level=level1, work_cycle=wc1,
+        committed=True,
+    )
+    commitment_l2_cycle2 = Commitment.objects.create(
+        project=project, objective=objective, level=level2, work_cycle=wc2,
+        committed=False,
+    )
+
+    po = ProjectObjective.objects.get(project=project, objective=objective)
+    matrix = po.commitment_matrix(work_cycles)
+
+    poc1 = ProjectObjectiveCondition.objects.get(
+        project=project, objective=objective, condition=condition1
+    )
+    poc2 = ProjectObjectiveCondition.objects.get(
+        project=project, objective=objective, condition=condition2
+    )
+
+    assert [level for level, _, _ in matrix] == [level1, level2]
+    assert [conditions for _, conditions, _ in matrix] == [[poc1], [poc2]]
+    assert [cells for _, _, cells in matrix] == [
+        [commitment_l1_cycle1, None],
+        [None, commitment_l2_cycle2],
+    ]
+
+
+@pytest.mark.django_db
+def test_commitment_matrix_with_prefetched_commitments(
+    project, objective, level1, level2, condition1, condition2, work_cycles,
+    django_assert_num_queries,
+):
+    """Passing commitments in avoids the per-call commitments() query:
+    building the matrix runs only the project-objective-conditions query."""
+    wc1, wc2 = work_cycles
+    for level in (level1, level2):
+        for work_cycle in work_cycles:
+            Commitment.objects.create(
+                project=project, objective=objective, level=level,
+                work_cycle=work_cycle,
+            )
+
+    commitments = list(Commitment.objects.filter(project=project))
+    po = ProjectObjective.objects.get(project=project, objective=objective)
+
+    with django_assert_num_queries(1):
+        matrix = po.commitment_matrix(work_cycles, commitments)
+
+    assert [level for level, _, _ in matrix] == [level1, level2]
+    assert all(len(cells) == 2 for _, _, cells in matrix)
 
 
 @pytest.mark.django_db
