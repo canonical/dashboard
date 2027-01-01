@@ -1,3 +1,5 @@
+import re
+
 import pytest
 import re
 from urllib.parse import parse_qs, urlparse
@@ -688,3 +690,123 @@ def test_force_login_status_dashboardprojectobjective_with_user(
     )
     response = client.get(url)
     assert response.status_code == 200
+
+
+# --- commitment-checkbox rendering in the objectives matrix ---
+
+
+def _make_levels():
+    return [
+        Level.objects.create(name=f"L{value}", value=value) for value in (1, 2, 3)
+    ]
+
+
+def _checkbox_ids(html):
+    return set(re.findall(r'data-testid="toggle_commitment_(\d+)"', html))
+
+
+def _checked(html, commitment):
+    match = re.search(
+        rf'id="commitment-{commitment.id}".*?</td>', html, re.DOTALL
+    )
+    assert match, f"commitment {commitment.id} not rendered"
+    return "checked" in match.group(0)
+
+
+@pytest.mark.django_db
+def test_project_detail_renders_commitments_per_condition_level_after_new_work_cycle(
+    client, user_can_change_commitment, objective_group
+):
+    """Regression: objectives with conditions at only some levels mispair
+    conditions with commitments for work cycles added after the project
+    existed (dense commitments vs sparse commitments)."""
+    l1, l2, l3 = _make_levels()
+    cycle_a = WorkCycle.objects.create(
+        name="cycle-a", timestamp="2026-01-01", is_current=True
+    )
+    objective = Objective.objects.create(
+        name="objective", group=objective_group, weight=1
+    )
+    project = Project.objects.create(name="project")
+
+    # conditions exist at L1 and L3 only; there is no condition at L2.
+    # the third condition's name sorts between the other levels' conditions,
+    # which breaks regroup's consecutive-grouping unless the queryset is
+    # ordered by level
+    condition_l1 = Condition.objects.create(
+        name="m-condition", objective=objective, level=l1
+    )
+    condition_l3 = Condition.objects.create(
+        name="a-condition", objective=objective, level=l3
+    )
+    Condition.objects.create(name="z-condition", objective=objective, level=l1)
+
+    # a work cycle added later: commitments created only at levels with conditions
+    cycle_b = WorkCycle.objects.create(name="cycle-b", timestamp="2026-06-01")
+
+    def commitment(work_cycle, level):
+        return Commitment.objects.get(
+            project=project, objective=objective, work_cycle=work_cycle, level=level
+        )
+
+    a_l1 = commitment(cycle_a, l1)
+    b_l1 = commitment(cycle_b, l1)
+    a_l3 = commitment(cycle_a, l3)
+    b_l3 = commitment(cycle_b, l3)
+    a_l2 = commitment(cycle_a, l2)  # dense commitment at condition-less level
+
+    a_l3.committed = True
+    a_l3.save(update_fields=["committed"])
+    a_l2.committed = True
+    a_l2.save(update_fields=["committed"])
+
+    url = reverse("projects:project", kwargs={"id": project.id})
+    response = client.get(url)
+    html = response.content.decode()
+
+    rendered = _checkbox_ids(html)
+    for expected in (a_l1, b_l1, a_l3, b_l3):
+        assert str(expected.id) in rendered, (
+            f"commitment {expected} (id={expected.id}) missing from render"
+        )
+    # commitments at levels where the objective has no condition must not render
+    assert str(a_l2.id) not in rendered
+    # one level row per level, even when same-level conditions are separated
+    # by another level in name order
+    assert html.count('class="level"') == 2
+    assert html.count(f">{l1.name}</td>") == 1
+    # the L3 cycle-a cell reflects that commitment's own state
+    assert _checked(html, a_l3)
+    assert not _checked(html, a_l1)
+    assert not _checked(html, b_l3)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("level_value", [1, 3])
+def test_project_detail_renders_only_levels_with_conditions(
+    client, user_can_change_commitment, objective_group, level_value
+):
+    """An objective with a condition at a single level renders exactly one
+    level row bound to that level's commitments, even when dense commitments
+    exist at earlier or later levels."""
+    levels = {level.value: level for level in _make_levels()}
+    target_level = levels[level_value]
+    WorkCycle.objects.create(name="cycle-a", timestamp="2026-01-01", is_current=True)
+    objective = Objective.objects.create(
+        name="single-level objective", group=objective_group, weight=1
+    )
+    project = Project.objects.create(name="project")
+    Condition.objects.create(
+        name=f"condition l{level_value}", objective=objective, level=target_level
+    )
+    WorkCycle.objects.create(name="cycle-b", timestamp="2026-06-01")
+
+    commitments = Commitment.objects.filter(project=project, objective=objective)
+    assert commitments.count() == 4  # 3 dense levels for cycle-a + target_level for cycle-b
+
+    url = reverse("projects:project", kwargs={"id": project.id})
+    response = client.get(url)
+    html = response.content.decode()
+
+    rendered = _checkbox_ids(html)
+    assert rendered == {str(c.id) for c in commitments.filter(level=target_level)}

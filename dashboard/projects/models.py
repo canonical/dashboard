@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from itertools import groupby
 import logging
 
 from django.conf import settings
@@ -186,12 +187,40 @@ class ProjectObjective(models.Model):
         return self.objective.description
 
     def projectobjectiveconditions(self):
+        # ordered by level so templates can regroup on level reliably
+        # (regroup only groups consecutive rows)
+        # filter on the id attributes so building the matrix doesn't fetch
+        # the project and objective again
         return ProjectObjectiveCondition.objects.filter(
-            project=self.project, objective=self.objective
-        )
+            project_id=self.project_id, objective_id=self.objective_id
+        ).order_by("condition__level__value", "condition__name")
 
     def commitments(self):
         return Commitment.objects.filter(project=self.project, objective=self.objective)
+
+    def commitment_matrix(self, work_cycles, commitments=None):
+        """Rows of (level, conditions at that level, cells) for the detail page.
+
+        Levels come from this objective's conditions, so levels without
+        conditions get no row. Each row's cells align positionally with
+        work_cycles and are None where no Commitment exists.
+        """
+        if commitments is None:
+            commitments = self.commitments()
+        cell = {(c.objective_id, c.level_id, c.work_cycle_id): c for c in commitments}
+        rows = []
+        conditions = self.projectobjectiveconditions().select_related(
+            "condition", "condition__level"
+        )
+        for level, level_conditions in groupby(conditions, key=lambda poc: poc.level()):
+            rows.append(
+                (
+                    level,
+                    list(level_conditions),
+                    [cell.get((self.objective_id, level.id, wc.id)) for wc in work_cycles],
+                )
+            )
+        return rows
 
     class Meta:
         ordering = ["project", "objective"]
