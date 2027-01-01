@@ -1,12 +1,16 @@
+from datetime import date
+
 import pytest
 from django.urls import reverse
 from django.contrib.auth.models import User, Permission
 
-from framework.models import ObjectiveGroup, Objective, Level, Condition
+from framework.models import ObjectiveGroup, Objective, Level, Condition, WorkCycle
 from projects.models import (
     Project,
     ProjectObjective,
     ProjectObjectiveCondition,
+    Commitment,
+    CommitmentCell,
 )
 
 
@@ -56,6 +60,192 @@ def condition2(level2, objective):
     return Condition.objects.create(
         name="condition_2", level=level2, objective=objective
     )
+
+
+@pytest.fixture
+def work_cycles():
+    wc1 = WorkCycle.objects.create(name="cycle_1", timestamp=date(2026, 3, 31))
+    wc2 = WorkCycle.objects.create(name="cycle_2", timestamp=date(2026, 6, 30))
+    return [wc1, wc2]
+
+
+@pytest.mark.django_db
+def test_commitment_has_no_committed_field():
+    field_names = {f.name for f in Commitment._meta.get_fields()}
+    assert "committed" not in field_names
+
+
+@pytest.mark.django_db
+def test_commitment_met(project, objective, level1, level2, condition1, condition2, work_cycles):
+    wc1 = work_cycles[0]
+    c1 = Commitment.objects.create(
+        project=project, objective=objective, level=level1, work_cycle=wc1
+    )
+    c2 = Commitment.objects.create(
+        project=project, objective=objective, level=level2, work_cycle=wc1
+    )
+
+    assert not c1.met()
+    assert not c2.met()
+
+    poc1 = ProjectObjectiveCondition.objects.get(
+        project=project, objective=objective, condition=condition1
+    )
+    poc1.status = "DO"
+    poc1.save()
+
+    assert c1.met()
+    assert not c2.met()
+
+
+@pytest.mark.django_db
+def test_commitment_matrix(
+    project, objective, level1, level2, level3, condition1, condition2, work_cycles
+):
+    """One row per level that has conditions (level3 has none, so no row);
+    rows ordered by level value; conditions grouped per level; every cell is a
+    CommitmentCell aligned to work_cycles with committed=True iff a row exists."""
+    wc1, wc2 = work_cycles
+    Commitment.objects.create(
+        project=project, objective=objective, level=level1, work_cycle=wc1
+    )
+
+    po = ProjectObjective.objects.get(project=project, objective=objective)
+    matrix = po.commitment_matrix(work_cycles)
+
+    poc1 = ProjectObjectiveCondition.objects.get(
+        project=project, objective=objective, condition=condition1
+    )
+    poc2 = ProjectObjectiveCondition.objects.get(
+        project=project, objective=objective, condition=condition2
+    )
+
+    assert [level for level, _, _ in matrix] == [level1, level2]
+    assert [conditions for _, conditions, _ in matrix] == [[poc1], [poc2]]
+    assert [cells for _, _, cells in matrix] == [
+        [
+            CommitmentCell(level1, wc1, True),
+            CommitmentCell(level1, wc2, False),
+        ],
+        [
+            CommitmentCell(level2, wc1, False),
+            CommitmentCell(level2, wc2, False),
+        ],
+    ]
+
+
+@pytest.mark.django_db
+def test_commitment_matrix_with_prefetched_commitments(
+    project, objective, level1, level2, condition1, condition2, work_cycles,
+    django_assert_num_queries,
+):
+    """Passing commitments in avoids the per-call commitments() query:
+    building the matrix runs only the project-objective-conditions query."""
+    for level in (level1, level2):
+        for work_cycle in work_cycles:
+            Commitment.objects.create(
+                project=project, objective=objective, level=level,
+                work_cycle=work_cycle,
+            )
+
+    commitments = list(Commitment.objects.filter(project=project))
+    po = ProjectObjective.objects.get(project=project, objective=objective)
+
+    with django_assert_num_queries(1):
+        matrix = po.commitment_matrix(work_cycles, commitments)
+
+    assert [level for level, _, _ in matrix] == [level1, level2]
+    assert all(
+        len(cells) == 2 and all(cell.committed for cell in cells)
+        for _, _, cells in matrix
+    )
+
+
+@pytest.mark.django_db
+def test_commitment_matrix_isolates_projects(
+    project, objective, level1, condition1, work_cycles
+):
+    """A commitment on another project must not mark cells checked on this project
+    even when a combined list of commitments is passed in."""
+    other_project = Project.objects.create(name="other_project")
+    wc1 = work_cycles[0]
+    Commitment.objects.create(
+        project=other_project, objective=objective, level=level1, work_cycle=wc1
+    )
+
+    all_commitments = list(Commitment.objects.all())
+    po = ProjectObjective.objects.get(project=project, objective=objective)
+    matrix = po.commitment_matrix(work_cycles, all_commitments)
+
+    assert len(matrix) == 1
+    _, _, cells = matrix[0]
+    assert [cell.committed for cell in cells] == [False, False]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_migration_0022_deletes_uncommitted_and_orphan_commitments():
+    """Migration 0022 deletes committed=False rows and committed=True rows at
+    condition-less levels, while preserving valid committed=True rows."""
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+
+    executor = MigrationExecutor(connection)
+    before = [("projects", "0021_project_updated_at_project_updated_by")]
+    after = [("projects", "0023_remove_commitment_committed")]
+
+    executor.migrate(before)
+    try:
+        old_apps = executor.loader.project_state(before).apps
+        OldLevel = old_apps.get_model("framework", "Level")
+        OldObjectiveGroup = old_apps.get_model("framework", "ObjectiveGroup")
+        OldObjective = old_apps.get_model("framework", "Objective")
+        OldCondition = old_apps.get_model("framework", "Condition")
+        OldWorkCycle = old_apps.get_model("framework", "WorkCycle")
+        OldProject = old_apps.get_model("projects", "Project")
+        OldCommitment = old_apps.get_model("projects", "Commitment")
+
+        lvl_with_cond = OldLevel.objects.create(name="mig_l1", value=1)
+        lvl_no_cond = OldLevel.objects.create(name="mig_l2", value=2)
+        group = OldObjectiveGroup.objects.create(name="mig_group")
+        obj = OldObjective.objects.create(name="mig_obj", group=group, weight=1)
+        OldCondition.objects.create(
+            name="mig_cond", objective=obj, level=lvl_with_cond
+        )
+        wc1 = OldWorkCycle.objects.create(name="mig_wc1", timestamp=date(2026, 1, 1))
+        wc2 = OldWorkCycle.objects.create(name="mig_wc2", timestamp=date(2026, 6, 1))
+        proj = OldProject.objects.create(name="mig_proj")
+
+        keep = OldCommitment.objects.create(
+            project=proj,
+            objective=obj,
+            level=lvl_with_cond,
+            work_cycle=wc1,
+            committed=True,
+        )
+        OldCommitment.objects.create(
+            project=proj,
+            objective=obj,
+            level=lvl_with_cond,
+            work_cycle=wc2,
+            committed=False,
+        )
+        OldCommitment.objects.create(
+            project=proj,
+            objective=obj,
+            level=lvl_no_cond,
+            work_cycle=wc1,
+            committed=True,
+        )
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(after)
+
+        new_apps = executor.loader.project_state(after).apps
+        NewCommitment = new_apps.get_model("projects", "Commitment")
+        assert list(NewCommitment.objects.values_list("id", flat=True)) == [keep.id]
+    finally:
+        executor = MigrationExecutor(connection)
+        executor.migrate(after)
 
 
 @pytest.mark.django_db

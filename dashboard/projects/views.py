@@ -4,7 +4,7 @@ from django.shortcuts import get_object_or_404, render, HttpResponse, HttpRespon
 from django.views.generic import ListView
 from django.views.decorators.http import require_http_methods
 from django.forms import inlineformset_factory
-from django.http import QueryDict
+from django.http import Http404, QueryDict
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import permission_required
 from django.contrib import messages
@@ -22,7 +22,7 @@ from .models import (
 )
 from . import forms
 
-from framework.models import WorkCycle, Objective, ObjectiveGroup, Reason
+from framework.models import Condition, Level, WorkCycle, Objective, ObjectiveGroup, Reason
 
 
 class ProjectListView(ConditionalLoginRequiredMixin, ListView):
@@ -101,6 +101,13 @@ def project(request, id):
             basics_form.fields[fieldname].disabled = True
 
     commitments = Commitment.objects.filter(project=project)
+    work_cycles = WorkCycle.objects.all()
+
+    projectobjectives = list(project.projectobjective_set.all())
+    for projectobjective in projectobjectives:
+        projectobjective.matrix = projectobjective.commitment_matrix(
+            work_cycles, commitments
+        )
 
 
     ProjectObjectiveInlineFormSet = inlineformset_factory(
@@ -117,7 +124,8 @@ def project(request, id):
         "projects/project.html",
         {
             "project": project,
-            "work_cycles": WorkCycle.objects.all(),
+            "projectobjectives": projectobjectives,
+            "work_cycles": work_cycles,
             "current_work_cycle_name": WorkCycle.name_of_current(),
             "workcycle_count": WorkCycle.objects.count(),
             "objectivegroup_list": ObjectiveGroup.objects.all(),
@@ -125,7 +133,7 @@ def project(request, id):
             "objective_count": Objective.objects.count(),
             "commitments": commitments,
             "current_commitments": commitments.filter(
-                work_cycle__is_current=True, committed=True
+                work_cycle__is_current=True
             ),
             "unstarted_reasons": Reason.objects.all(),
             "basics_form": basics_form,
@@ -145,7 +153,7 @@ def status_projects_commitment(request, project_id):
 
     project = get_object_or_404(Project, id=project_id)
     current_commitments = Commitment.objects.filter(
-        project=project, work_cycle__is_current=True, committed=True
+        project=project, work_cycle__is_current=True
     )
 
     return render(
@@ -193,10 +201,28 @@ def status_dashboardprojectobjective(request, projectobjective_id):
 
 @permission_required("projects.change_commitment")
 @require_http_methods(["PUT"])
-def action_toggle_commitment(request, commitment_id):
-    commitment = Commitment.objects.get(id=commitment_id)
-    commitment.committed = not commitment.committed
-    commitment.save()
+def action_toggle_commitment(request, project_id, objective_id, work_cycle_id, level_id):
+    project = get_object_or_404(Project, id=project_id)
+    objective = get_object_or_404(Objective, id=objective_id)
+    work_cycle = get_object_or_404(WorkCycle, id=work_cycle_id)
+    level = get_object_or_404(Level, id=level_id)
+
+    if not Condition.objects.filter(objective=objective, level=level).exists():
+        raise Http404
+
+    deleted, _ = Commitment.objects.filter(
+        project=project,
+        objective=objective,
+        work_cycle=work_cycle,
+        level=level,
+    ).delete()
+    if not deleted:
+        Commitment.objects.create(
+            project=project,
+            objective=objective,
+            work_cycle=work_cycle,
+            level=level,
+        )
 
     # Include a custom event in the HTTP header.
     # On the project detail page, the commitments table will trigger a refresh when the page sees

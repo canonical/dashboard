@@ -112,73 +112,46 @@ def test_new_project_acquires_projectiveconditions(
 
 
 @pytest.mark.django_db
-def test_new_project_acquires_commitments(
+def test_new_project_does_not_create_commitments(
     objective, objective_group, condition, work_cycle
 ):
-
     project = Project.objects.create(
         name="test_project", owner="test_owner", driver="test_driver"
     )
     assert project.pk == 1
-    assert project.commitment_set.count() == 1
-    assert project.commitment_set.all()[0].objective == objective
+    assert project.commitment_set.count() == 0
 
 
 @pytest.mark.django_db
-def test_workcycle_is_propagated_to_commitments(
+def test_new_workcycle_does_not_create_commitments(
     work_cycle, condition, project_objective
 ):
-
-    assert work_cycle.commitment_set.count() == 1
-    work_cycle = WorkCycle.objects.create(
+    assert Commitment.objects.count() == 0
+    work_cycle_2 = WorkCycle.objects.create(
         name="test_work_cycle_2", timestamp=datetime.date.today()
     )
-
-    # there should be a new Commitment
-    assert work_cycle.commitment_set.count() == 1
-    assert Commitment.objects.count() == 2
-    assert work_cycle.commitment_set.filter(work_cycle=work_cycle).exists()
+    assert work_cycle_2.commitment_set.count() == 0
+    assert Commitment.objects.count() == 0
 
 
 @pytest.mark.django_db
-def test_new_objective_means_new_commitments(
+def test_new_objective_does_not_create_commitments(
     project, project_objective, objective_group, condition, work_cycle
 ):
-    assert project.commitment_set.count() == 1
-    assert work_cycle.commitment_set.count() == 1
-
-    objective = Objective.objects.create(
+    assert Commitment.objects.count() == 0
+    Objective.objects.create(
         name="test_objective_2", group=objective_group, weight=1
     )
-
-    assert project.commitment_set.count() == 2
-    assert work_cycle.commitment_set.count() == 2
+    assert Commitment.objects.count() == 0
 
 
 @pytest.mark.django_db
-def test_new_condition_with_new_level_backfills_commitment(
+def test_new_condition_does_not_create_commitments(
     project, objective, condition, work_cycle
 ):
-    # A new condition at a new level should create a matching commitment
-    # for existing rows.
-
-    assert (
-        Commitment.objects.filter(
-            project=project, objective=objective, work_cycle=work_cycle
-        ).count()
-        == 1
-    )
-
+    assert Commitment.objects.count() == 0
     new_level = Level.objects.create(name="test_level_2", value=2)
     Condition.objects.create(
         name="test_condition_2", objective=objective, level=new_level
     )
-
-    # Expected behaviour: creating a new condition/level backfills
-    # commitments.
-    assert Commitment.objects.filter(
-        project=project,
-        objective=objective,
-        work_cycle=work_cycle,
-        level=new_level,
-    ).exists()
+    assert Commitment.objects.count() == 0

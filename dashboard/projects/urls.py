@@ -25,7 +25,7 @@ urlpatterns = [
     ),
     # action views
     path(
-        "action_toggle_commitment/<int:commitment_id>",
+        "action_toggle_commitment/<int:project_id>/<int:objective_id>/<int:work_cycle_id>/<int:level_id>",
         action_toggle_commitment,
         name="action_toggle_commitment",
     ),
